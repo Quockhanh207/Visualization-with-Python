@@ -9,6 +9,8 @@ Chạy:
     profile.json, education.json, skills.csv, projects.csv, certifications.csv
 """
 
+import copy
+import html
 import json
 import re
 import textwrap
@@ -17,44 +19,109 @@ from pathlib import Path
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import plotly.io as pio
 import streamlit as st
 
 # ------------------------------------------------------------------ #
 # CẤU HÌNH CHUNG
 # ------------------------------------------------------------------ #
 st.set_page_config(
-    page_title="Năng lực xử lý dữ liệu",
-    page_icon="📊",
+    page_title="Hồ sơ năng lực – Phân tích dữ liệu",
     layout="wide",
 )
+
+# ------------------------------------------------------------------ #
+# GIAO DIỆN: BẢNG MÀU + TEMPLATE PLOTLY + CSS
+# ------------------------------------------------------------------ #
+NAVY, TEAL, GOLD, SLATE, BURGUNDY, GREEN = (
+    "#1F3A5F", "#2A7F9E", "#B08D57", "#7A8CA5", "#8C4B4B", "#4F7F5F",
+)
+PALETTE = [NAVY, TEAL, GOLD, SLATE, BURGUNDY, GREEN]
+
+_tpl = copy.deepcopy(pio.templates["plotly_white"])
+_tpl.layout.colorway = PALETTE
+_tpl.layout.font = dict(family="Inter, Segoe UI, Arial, sans-serif", size=13, color="#1B2A41")
+pio.templates["cv"] = _tpl
+pio.templates.default = "cv"
+
+HOVER_STYLE = dict(bgcolor="white", bordercolor="#C9D3E0", font_color="#1B2A41",
+                   font_size=13, align="left")
+
+CSS = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600;700&display=swap');
+.block-container { max-width: 1180px; padding-top: 2rem; }
+.stApp h1, .stApp h2, .stApp h3, .stApp h4 {
+    font-family: 'Source Serif 4', Georgia, 'Times New Roman', serif !important;
+    color: #1F3A5F; font-weight: 600;
+}
+.stApp [data-testid="stHeading"] h2 {
+    border-bottom: 2px solid #1F3A5F; padding-bottom: .4rem; margin-bottom: 1rem;
+}
+section[data-testid="stSidebar"] { background: #F3F5F8; border-right: 1px solid #DDE3EC; }
+div[data-testid="stMetric"] {
+    background: #FFFFFF; border: 1px solid #DDE3EC; border-left: 3px solid #1F3A5F;
+    border-radius: 4px; padding: 10px 14px;
+}
+div[data-testid="stMetricLabel"] p { color: #5B6B82; font-size: .85rem; }
+.stButton > button { border-radius: 4px; font-weight: 500; }
+.cv-banner {
+    background: linear-gradient(135deg, #14284B 0%, #1F3A5F 100%); color: #FFFFFF;
+    padding: 28px 34px; border-radius: 6px; margin-bottom: 18px;
+}
+.cv-banner-eyebrow { letter-spacing: .16em; font-size: 12px; color: #C9D3E0; text-transform: uppercase; }
+.cv-banner-name { font-family: 'Source Serif 4', Georgia, serif; font-size: 34px; font-weight: 700; margin: 6px 0 2px; }
+.cv-banner-title { font-size: 17px; color: #D9BE8C; font-weight: 500; }
+.cv-banner-meta { font-size: 14px; color: #C9D3E0; margin-top: 6px; }
+.kpi-card {
+    background: #FFFFFF; border: 1px solid #DDE3EC; border-radius: 6px;
+    padding: 16px 18px; margin-bottom: 14px; min-height: 168px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .05);
+}
+.kpi-chip {
+    display: inline-block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+    padding: 2px 8px; border-radius: 3px; color: #FFFFFF; font-weight: 600;
+}
+.kpi-label { font-weight: 600; margin-top: 10px; color: #1B2A41; }
+.kpi-value { font-family: 'Source Serif 4', Georgia, serif; font-size: 34px; font-weight: 700; line-height: 1.2; }
+.kpi-desc { color: #5B6B82; font-size: 13px; margin-top: 2px; }
+.kpi-note { color: #1B2A41; font-size: 12.5px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed #DDE3EC; }
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
 
 BASE_DIR = Path(__file__).parent
 DATA_DIR = BASE_DIR / "data" if (BASE_DIR / "data" / "skills.csv").exists() else BASE_DIR
 
-# Mô tả + icon cho từng nhóm kỹ năng (khớp với cột skill_category trong skills.csv)
+DATA_FILES = ["skills.csv", "projects.csv", "certifications.csv", "profile.json", "education.json"]
+
+
+def data_signature(folder: Path) -> tuple:
+    """Thời điểm sửa của 5 file dữ liệu. Làm khóa cache: file đổi -> dữ liệu và KPI tự tính lại."""
+    return tuple((n, (folder / n).stat().st_mtime_ns if (folder / n).exists() else 0) for n in DATA_FILES)
+
+
+SIG = data_signature(DATA_DIR)
+
+# Mô tả cho từng nhóm kỹ năng (khớp với cột skill_category trong skills.csv)
 GROUP_META = {
     "Programming Language": {
-        "icon": "🐍",
         "desc": "Ngôn ngữ lập trình dùng để thu thập, xử lý và tự động hóa các tác vụ dữ liệu.",
     },
     "Database & Query": {
-        "icon": "🗄️",
         "desc": "Truy vấn, tổng hợp và quản lý dữ liệu trong cơ sở dữ liệu quan hệ.",
     },
     "Data Processing": {
-        "icon": "🧹",
         "desc": "Làm sạch, biến đổi và chuẩn hóa dữ liệu thô thành dữ liệu sẵn sàng phân tích.",
     },
     "Data Analysis": {
-        "icon": "🔍",
         "desc": "Khám phá dữ liệu, phân tích thống kê và tìm ra insight phục vụ ra quyết định.",
     },
     "Data Visualization": {
-        "icon": "📈",
         "desc": "Xây dựng biểu đồ, mô hình đo lường và dashboard trực quan hóa dữ liệu.",
     },
 }
-DEFAULT_META = {"icon": "🧩", "desc": "Nhóm kỹ năng chuyên môn."}
+DEFAULT_META = {"desc": "Nhóm kỹ năng chuyên môn."}
 
 # Ánh xạ kỹ năng -> môn học (education.json) để lấy "điểm học tập".
 # Đây là cách gán thủ công, bạn có thể chỉnh lại cho phù hợp.
@@ -73,26 +140,30 @@ SKILL_SUBJECTS = {
 
 DATASETS = ["Tổng hợp", "Kinh nghiệm thực hành", "Điểm học tập (GPA)", "Mức độ dùng trong dự án"]
 COLORS = {
-    "Tổng hợp": "#636EFA",
-    "Kinh nghiệm thực hành": "#EF553B",
-    "Điểm học tập (GPA)": "#00CC96",
-    "Mức độ dùng trong dự án": "#AB63FA",
+    "Tổng hợp": "#1F3A5F",
+    "Kinh nghiệm thực hành": "#2A7F9E",
+    "Điểm học tập (GPA)": "#B08D57",
+    "Mức độ dùng trong dự án": "#7A8CA5",
 }
 
 
 # Mục lục: (khóa, tên hiển thị, mô tả hiện khi rê chuột vào dấu "?" cạnh ô chọn)
 SECTIONS = [
-    ("intro", "👤 Giới thiệu cá nhân",
+    ("intro", "1. Giới thiệu cá nhân",
      "Thông tin liên hệ, giới thiệu bản thân, mục tiêu nghề nghiệp, học vấn và chứng chỉ."),
-    ("overview", "1. Tổng quan năng lực",
-     "Các nhóm kỹ năng dạng card: mô tả, số lượng kỹ năng, bấm để xem chi tiết từng nhóm."),
-    ("radar", "2. Biểu đồ Radar",
+    ("kpi", "2. Chỉ số KPI cá nhân",
+     "Thẻ KPI: số kỹ năng, dự án, chứng chỉ, GPA tích lũy, số tín chỉ, tỷ lệ hoàn thành mục tiêu."),
+    ("academic", "3. Kết quả học tập",
+     "Thống kê GPA theo học kỳ, môn đạt/chưa đạt, heatmap điểm và so sánh hai học kỳ."),
+    ("overview", "4. Tổng quan năng lực",
+     "Các nhóm kỹ năng dạng thẻ: mô tả, số lượng kỹ năng, bấm để xem chi tiết từng nhóm."),
+    ("radar", "5. Biểu đồ Radar",
      "Radar năng lực 0–100: chọn nhóm kỹ năng và bật/tắt các bộ dữ liệu để so sánh."),
-    ("filter", "3. Lọc dự án theo công nghệ",
+    ("filter", "6. Lọc dự án theo công nghệ",
      "Lọc dự án theo ngôn ngữ, công cụ, phương pháp, loại dữ liệu; có đếm số dự án sau lọc."),
-    ("detail", "4. Chi tiết dự án",
+    ("detail", "7. Chi tiết dự án",
      "Xem chi tiết một dự án: bài toán, dataset, tiền xử lý, EDA, biểu đồ, kết quả, công cụ."),
-    ("tooltip", "5. Tooltip biểu đồ",
+    ("tooltip", "8. Tooltip biểu đồ",
      "Các biểu đồ minh họa tooltip: phân tích kỹ năng, điểm GPA theo môn, timeline dự án."),
 ]
 
@@ -127,7 +198,7 @@ def wrap_tip(text, width: int = 40) -> str:
 # ĐỌC DỮ LIỆU
 # ------------------------------------------------------------------ #
 @st.cache_data
-def load_data(data_dir: str):
+def load_data(data_dir: str, signature: tuple = ()):
     d = Path(data_dir)
     skills = pd.read_csv(d / "skills.csv", encoding="utf-8-sig")
     projects = pd.read_csv(d / "projects.csv", encoding="utf-8-sig")
@@ -157,6 +228,12 @@ def load_data(data_dir: str):
     return skills, projects, certs, profile, subject_gpa
 
 
+@st.cache_data
+def load_education(data_dir: str, signature: tuple = ()):
+    with open(Path(data_dir) / "education.json", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def build_scores(skills: pd.DataFrame, subject_gpa: dict, n_projects: int, months_for_100: int):
     """Tính điểm 0–100 cho từng kỹ năng theo 3 tiêu chí + điểm tổng hợp."""
     df = skills.copy()
@@ -181,7 +258,7 @@ def build_scores(skills: pd.DataFrame, subject_gpa: dict, n_projects: int, month
 # TẢI DỮ LIỆU
 # ------------------------------------------------------------------ #
 try:
-    skills_raw, projects, certs, profile, subject_gpa = load_data(str(DATA_DIR))
+    skills_raw, projects, certs, profile, subject_gpa = load_data(str(DATA_DIR), SIG)
 except FileNotFoundError as e:
     st.error(f"Không tìm thấy file dữ liệu: {e.filename}. Hãy đặt 5 file CV cùng thư mục với app.")
     st.stop()
@@ -200,7 +277,7 @@ def set_all_sections(value: bool):
 
 active = {}
 with st.sidebar:
-    st.header("📑 Mục lục")
+    st.header("Mục lục")
     st.caption("Tick để hiện/ẩn từng phần. Rê chuột vào dấu **?** để xem mô tả của phần đó.")
     for k, label, desc in SECTIONS:
         active[k] = st.checkbox(label, key=f"sec_{k}", help=desc)
@@ -215,7 +292,7 @@ with st.sidebar:
     st.divider()
 
 with st.sidebar:
-    st.header("⚙️ Cách tính điểm 0–100")
+    st.header("Cách tính điểm 0–100")
     months_for_100 = st.slider("Số tháng kinh nghiệm tương ứng 100 điểm", 6, 36, 12, step=3)
     st.caption(
         "- **Kinh nghiệm**: `experience_months / số tháng chuẩn × 100`\n"
@@ -224,18 +301,132 @@ with st.sidebar:
         "- **Tổng hợp**: trung bình 3 tiêu chí trên"
     )
 
+    st.header("Thiết lập đánh giá")
+    st.caption("Các giá trị mặc định là giả định của ứng dụng, hãy chỉnh theo quy chế của trường.")
+    pass_th = st.number_input("Ngưỡng điểm đạt môn (thang 4)", 0.0, 4.0, 2.0, 0.25,
+                              help="Môn có điểm từ ngưỡng này trở lên được tính là Đạt.")
+    good_th = st.number_input("Ngưỡng kết quả tốt (thang 4)", 0.0, 4.0, 3.2, 0.05,
+                              help="Môn có điểm từ ngưỡng này trở lên được tính là kết quả tốt.")
+    default_credits = st.number_input("Số tín chỉ mặc định mỗi môn", 0, 10, 0, 1,
+                                      help="Dữ liệu chưa có số tín chỉ. Nhập số > 0 để áp dụng cho mọi môn "
+                                           "chưa khai báo riêng; để 0 nếu chưa biết.")
+    target_gpa = st.slider("Mục tiêu GPA", 2.0, 4.0, 3.5, 0.05)
+    target_skill = st.slider("Mục tiêu điểm kỹ năng (0–100)", 20, 100, 60, 5,
+                             help="Kỹ năng đạt mục tiêu khi điểm tổng hợp từ mức này trở lên.")
+    st.button("Tải lại dữ liệu từ file", on_click=st.cache_data.clear, width="stretch",
+              help="Xóa bộ nhớ đệm và đọc lại 5 file dữ liệu để cập nhật mọi chỉ số.")
+
 skills = build_scores(skills_raw, subject_gpa, len(projects), months_for_100)
 project_names = dict(zip(projects["project_id"], projects["project_name"]))
 groups = list(dict.fromkeys(skills["skill_category"]))  # giữ thứ tự xuất hiện
 
 # ------------------------------------------------------------------ #
+# DỮ LIỆU HỌC TẬP + HÀM TÍNH KPI
+# ------------------------------------------------------------------ #
+SEASON_ORDER = {"Spring": 0, "Summer": 1, "Fall": 2}
+
+# education.json không có số tín chỉ. Có thể khai báo tại đây, ví dụ {"Lập trình Python": 3},
+# hoặc thêm khóa "credits" cho từng môn trong education.json.
+SUBJECT_CREDITS: dict = {}
+
+STATUS_COLORS = {"Đạt": NAVY, "Chưa đạt": BURGUNDY, "Đang học": "#9AA5B5"}
+
+
+def build_academic(edu_list, pass_th, good_th, default_credits) -> pd.DataFrame:
+    rows = []
+    for e in edu_list:
+        for sub in e["subjects"]:
+            season, year = sub["semester"].split()
+            gpa = sub["gpa"]
+            credits = sub.get("credits") or SUBJECT_CREDITS.get(sub["subject_name"]) or (default_credits or None)
+            if gpa is None:
+                status = "Đang học"
+            elif gpa >= pass_th:
+                status = "Đạt"
+            else:
+                status = "Chưa đạt"
+            rows.append({
+                "subject": sub["subject_name"], "semester": sub["semester"], "year": int(year),
+                "sem_key": int(year) * 3 + SEASON_ORDER[season], "gpa": gpa,
+                "credits": credits, "status": status,
+                "good": gpa is not None and gpa >= good_th,
+            })
+    df = pd.DataFrame(rows)
+    df["gpa"] = pd.to_numeric(df["gpa"])
+    df["credits"] = pd.to_numeric(df["credits"])
+    return df.sort_values("sem_key", kind="stable").reset_index(drop=True)
+
+
+def best_attempts(df: pd.DataFrame) -> pd.DataFrame:
+    """Mỗi môn lấy lần có điểm cao nhất (môn học lại không bị tính trùng)."""
+    g = df[df["gpa"].notna()]
+    return g.sort_values("gpa").groupby("subject", as_index=False).tail(1)
+
+
+def gpa_overall(df: pd.DataFrame):
+    b = best_attempts(df)
+    if b.empty:
+        return None
+    if b["credits"].notna().all() and b["credits"].sum() > 0:  # đủ dữ liệu tín chỉ -> trọng số tín chỉ
+        return float((b["gpa"] * b["credits"]).sum() / b["credits"].sum())
+    return float(b["gpa"].mean())
+
+
+def credits_completed(df: pd.DataFrame):
+    b = best_attempts(df)
+    b = b[b["status"] == "Đạt"]
+    if b.empty:
+        return 0
+    if b["credits"].isna().any():
+        return None  # thiếu dữ liệu tín chỉ
+    return int(b["credits"].sum())
+
+
+def semester_stats(df: pd.DataFrame) -> dict:
+    g = df[df["gpa"].notna()]
+    return {
+        "n_subjects": len(df), "n_graded": len(g),
+        "gpa": float(g["gpa"].mean()) if len(g) else None,
+        "n_pass": int((df["status"] == "Đạt").sum()),
+        "n_fail": int((df["status"] == "Chưa đạt").sum()),
+        "n_ongoing": int((df["status"] == "Đang học").sum()),
+        "good_rate": float(g["good"].sum() / len(g)) if len(g) else None,
+        "credits": credits_completed(df),
+    }
+
+
+def subject_lines(df: pd.DataFrame) -> str:
+    """Danh sách 'môn: điểm' dùng trong tooltip."""
+    return "<br>".join(
+        f"{r.subject}: <b>{r.gpa:.2f}</b>" if pd.notna(r.gpa) else f"{r.subject}: đang học"
+        for r in df.itertuples()
+    )
+
+
+def fmt_num(x, spec: str = ".2f", unit: str = "") -> str:
+    return "—" if x is None or (isinstance(x, float) and pd.isna(x)) else f"{x:{spec}}{unit}"
+
+
+acad = build_academic(load_education(str(DATA_DIR), SIG), pass_th, good_th, default_credits)
+sem_order = acad.drop_duplicates("semester")["semester"].tolist()  # đã sắp theo thời gian
+
+# ------------------------------------------------------------------ #
 # TIÊU ĐỀ
 # ------------------------------------------------------------------ #
-st.title("📊 Năng lực xử lý dữ liệu", anchor="top")
-st.caption(f"{profile.get('full_name', '')} · {profile.get('job_title', '')}")
+_edu0 = (load_education(str(DATA_DIR), SIG) or [{}])[0]
+_meta = " · ".join(x for x in (_edu0.get("school"), _edu0.get("major")) if x)
+st.markdown(
+    '<div class="cv-banner" id="top">'
+    '<div class="cv-banner-eyebrow">Hồ sơ năng lực · Phân tích dữ liệu</div>'
+    f'<div class="cv-banner-name">{html.escape(str(profile.get("full_name", "")))}</div>'
+    f'<div class="cv-banner-title">{html.escape(str(profile.get("job_title", "")))}</div>'
+    f'<div class="cv-banner-meta">{html.escape(_meta)}</div>'
+    "</div>",
+    unsafe_allow_html=True,
+)
 
 with st.container(border=True):
-    st.markdown("**📑 Mục lục**")
+    st.markdown("**Mục lục**")
     visible = [(k, label) for k, label, _ in SECTIONS if active[k]]
     if visible:
         st.markdown(" · ".join(f"[{label}](#sec-{k})" for k, label in visible))
@@ -243,14 +434,8 @@ with st.container(border=True):
         st.info("Chưa chọn phần nào. Hãy tick ít nhất một phần ở thanh bên (Mục lục).")
 
 # ================================================================== #
-# GIỚI THIỆU CÁ NHÂN
+# MỤC 1: GIỚI THIỆU CÁ NHÂN
 # ================================================================== #
-@st.cache_data
-def load_education(data_dir: str):
-    with open(Path(data_dir) / "education.json", encoding="utf-8") as f:
-        return json.load(f)
-
-
 def fmt_date(value, fmt_in: str = "%Y-%m-%d") -> str:
     try:
         return pd.to_datetime(value, format=fmt_in).strftime("%d/%m/%Y")
@@ -273,8 +458,8 @@ def find_avatar():
 
 
 if active["intro"]:
-    st.divider()
-    st.header("👤 Giới thiệu cá nhân", anchor="sec-intro")
+    st.write("")
+    st.header("1. Giới thiệu cá nhân", anchor="sec-intro")
 
     col_img, col_info = st.columns([1, 3])
     with col_img:
@@ -296,13 +481,13 @@ if active["intro"]:
         dob = profile.get("date_of_birth") or profile.get("data_of_birth")  # file gốc ghi "data_of_birth"
         info = []
         if dob:
-            info.append(f"🎂 **Ngày sinh:** {fmt_date(dob)}")
+            info.append(f"**Ngày sinh:** {fmt_date(dob)}")
         if profile.get("email"):
-            info.append(f"📧 **Email:** [{profile['email']}](mailto:{profile['email']})")
+            info.append(f"**Email:** [{profile['email']}](mailto:{profile['email']})")
         if profile.get("phone"):
-            info.append(f"📞 **Điện thoại:** {profile['phone']}")
+            info.append(f"**Điện thoại:** {profile['phone']}")
         if profile.get("address"):
-            info.append(f"📍 **Địa chỉ:** {profile['address']}")
+            info.append(f"**Địa chỉ:** {profile['address']}")
         st.markdown("  \n".join(info))
 
         links = [("GitHub", profile.get("github_url")), ("LinkedIn", profile.get("linkedin_url")),
@@ -323,26 +508,16 @@ if active["intro"]:
             st.write(profile.get("career_objective", ""))
 
     # Học vấn
-    st.markdown("#### 🎓 Học vấn")
-    for e in load_education(str(DATA_DIR)):
+    st.markdown("#### Học vấn")
+    for e in load_education(str(DATA_DIR), SIG):
         n_graded = sum(1 for sub in e["subjects"] if sub["gpa"] is not None)
         st.markdown(
             f"**{e['school']}** · {e['major']} ({e['degree']})  \n"
-            f"🗓️ {fmt_date(e['start_date'])} – {fmt_date(e['end_date'])} · "
+            f"{fmt_date(e['start_date'])} – {fmt_date(e['end_date'])} · "
             f"{n_graded} lượt môn đã có điểm"
         )
 
-    mm1, mm2, mm3, mm4 = st.columns(4)
-    mm1.metric("Kỹ năng", len(skills_raw))
-    mm2.metric("Dự án", len(projects))
-    mm3.metric("Chứng chỉ", len(certs))
-    mm4.metric(
-        "GPA trung bình (thang 4)",
-        f"{sum(subject_gpa.values()) / len(subject_gpa):.2f}",
-        help="Trung bình các môn đã có điểm, môn học lại lấy lần điểm cao nhất.",
-    )
-
-    with st.expander(f"🏅 Chứng chỉ ({len(certs)})"):
+    with st.expander(f"Chứng chỉ ({len(certs)})"):
         cdf = certs.copy()
         cdf["issue_dt"] = pd.to_datetime(cdf["issue_date"], format="%d/%m/%Y", errors="coerce")
         cdf = cdf.sort_values("issue_dt", ascending=False)
@@ -357,15 +532,253 @@ if active["intro"]:
                 "Liên kết": st.column_config.LinkColumn("Liên kết", display_text="Xem"),
             },
         )
-    st.markdown("[⬆ Về đầu trang](#top)")
+    st.markdown("[Về đầu trang](#top)")
 
 
 # ================================================================== #
-# PHẦN 1: KHU VỰC TỔNG QUAN – CARD CÁC NHÓM KỸ NĂNG
+# MỤC 2: CHỈ SỐ KPI CÁ NHÂN
+# ================================================================== #
+def kpi_html(group, color, label, value, desc, note=""):
+    note_html = f'<div class="kpi-note">{html.escape(note)}</div>' if note else ""
+    return (
+        f'<div class="kpi-card" style="border-top:4px solid {color}">'
+        f'<span class="kpi-chip" style="background:{color}">{html.escape(group)}</span>'
+        f'<div class="kpi-label">{html.escape(label)}</div>'
+        f'<div class="kpi-value" style="color:{color}">{html.escape(str(value))}</div>'
+        f'<div class="kpi-desc">{html.escape(desc)}</div>{note_html}</div>'
+    )
+
+
+if active["kpi"]:
+    st.write("")
+    st.header("2. Chỉ số KPI cá nhân", anchor="sec-kpi")
+    st.caption("Các chỉ số tự tính lại khi dữ liệu trong 5 file hoặc phần thiết lập ở thanh bên thay đổi.")
+
+    gpa_all = gpa_overall(acad)
+    credits_done = credits_completed(acad)
+    n_skill_ok = int((skills["Tổng hợp"] >= target_skill).sum())
+    skill_prog = n_skill_ok / len(skills) if len(skills) else 0.0
+    gpa_prog = min(gpa_all / target_gpa, 1.0) if gpa_all else 0.0
+    goal_rate = (gpa_prog + skill_prog) / 2
+
+    cards = [
+        kpi_html("Kỹ năng", NAVY, "Tổng số kỹ năng", len(skills_raw),
+                 "Số lượng kỹ năng đã học và tích lũy.",
+                 f"{skills_raw['skill_category'].nunique()} nhóm kỹ năng"),
+        kpi_html("Dự án", TEAL, "Tổng số dự án", len(projects),
+                 "Số dự án đã tham gia hoặc hoàn thành.",
+                 f"Quy mô nhóm từ {projects['team_size'].min()} đến {projects['team_size'].max()} thành viên"),
+        kpi_html("Chứng chỉ", GOLD, "Tổng số chứng chỉ", len(certs),
+                 "Số chứng chỉ đã đạt được.",
+                 f"{certs['cert_category'].nunique()} lĩnh vực"),
+        kpi_html("Học tập", BURGUNDY, "GPA tích lũy", f"{fmt_num(gpa_all)} / 4.00",
+                 "Điểm trung bình tích lũy trên thang 4.",
+                 f"Tính trên {len(best_attempts(acad))} môn đã có điểm"),
+        kpi_html("Học tập", SLATE, "Số tín chỉ hoàn thành",
+                 credits_done if credits_done is not None else "Chưa có dữ liệu",
+                 "Tổng số tín chỉ của các môn đã đạt.",
+                 "" if credits_done is not None
+                 else "Khai báo tín chỉ trong education.json hoặc nhập số tín chỉ mặc định ở thanh bên."),
+        kpi_html("Mục tiêu", GREEN, "Tỷ lệ hoàn thành mục tiêu", f"{goal_rate:.0%}",
+                 "Tỷ lệ mục tiêu học tập và kỹ năng đã đạt.",
+                 f"Học tập {gpa_prog:.0%} · Kỹ năng {skill_prog:.0%} ({n_skill_ok}/{len(skills)} đạt)"),
+    ]
+    for row in (cards[:3], cards[3:]):
+        for col, card in zip(st.columns(3), row):
+            col.markdown(card, unsafe_allow_html=True)
+
+    with st.expander("Cách tính các chỉ số"):
+        st.markdown(
+            f"- **GPA tích lũy**: trung bình điểm các môn đã có điểm; môn học lại lấy lần cao nhất. "
+            f"Nếu mọi môn đều có số tín chỉ thì tính trọng số theo tín chỉ.\n"
+            f"- **Số tín chỉ**: tổng tín chỉ của các môn đạt (điểm ≥ {pass_th:.2f}).\n"
+            f"- **Mục tiêu học tập**: `GPA tích lũy / mục tiêu GPA ({target_gpa:.2f})`, tối đa 100%.\n"
+            f"- **Mục tiêu kỹ năng**: tỷ lệ kỹ năng có điểm tổng hợp ≥ {target_skill}.\n"
+            f"- **Tỷ lệ hoàn thành mục tiêu**: trung bình của hai tỷ lệ trên."
+        )
+    st.markdown("[Về đầu trang](#top)")
+
+
+# ================================================================== #
+# MỤC 3: THỐNG KÊ VÀ ĐÁNH GIÁ KẾT QUẢ HỌC TẬP
+# ================================================================== #
+if active["academic"]:
+    st.write("")
+    st.header("3. Thống kê và đánh giá kết quả học tập", anchor="sec-academic")
+
+    # ---- Bộ lọc ----
+    fa, fb = st.columns([1, 2])
+    scope = fa.radio("Phạm vi thống kê", ["Tất cả", "Theo học kỳ", "Theo năm"], key="ac_scope")
+    if scope == "Theo học kỳ":
+        chosen = fb.multiselect("Chọn học kỳ", sem_order, default=sem_order, key="ac_sem")
+        view = acad[acad["semester"].isin(chosen)]
+    elif scope == "Theo năm":
+        years = sorted(acad["year"].unique().tolist())
+        chosen = fb.multiselect("Chọn năm", years, default=years, key="ac_year")
+        view = acad[acad["year"].isin(chosen)]
+    else:
+        view = acad
+
+    if view.empty:
+        st.info("Chưa có dữ liệu cho phạm vi đã chọn. Hãy chọn ít nhất một học kỳ hoặc một năm.")
+    else:
+        stats = semester_stats(view)
+        view_sems = [x for x in sem_order if x in set(view["semester"])]
+
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("GPA trung bình", fmt_num(stats["gpa"]), help="Trung bình điểm các môn có điểm trong phạm vi chọn.")
+        k2.metric("Tín chỉ hoàn thành", fmt_num(stats["credits"], "d") if stats["credits"] is not None else "—",
+                  help="Cần khai báo số tín chỉ (xem mục 2).")
+        k3.metric("Môn đạt", stats["n_pass"])
+        k4.metric("Môn chưa đạt", stats["n_fail"], help=f"Điểm dưới {pass_th:.2f}.")
+        k5.metric("Tỷ lệ môn kết quả tốt", fmt_num(stats["good_rate"] * 100 if stats["good_rate"] is not None else None, ".1f", "%"),
+                  help=f"Tỷ lệ môn có điểm từ {good_th:.2f} trong số môn đã có điểm.")
+        if stats["n_ongoing"]:
+            st.caption(f"{stats['n_ongoing']} môn đang học, chưa có điểm, không tính vào GPA.")
+
+        # ---- Thống kê theo học kỳ ----
+        sem_rows = []
+        for sem in view_sems:
+            part = view[view["semester"] == sem]
+            st_ = semester_stats(part)
+            cum = gpa_overall(acad[acad["sem_key"] <= part["sem_key"].iloc[0]])
+            sem_rows.append({"semester": sem, "gpa": st_["gpa"], "cum": cum, "n_graded": st_["n_graded"],
+                             "n_subjects": st_["n_subjects"], "lines": subject_lines(part)})
+        sem_df = pd.DataFrame(sem_rows)
+
+        # Biểu đồ cột: GPA từng học kỳ
+        best_idx = sem_df["gpa"].idxmax() if sem_df["gpa"].notna().any() else None
+        bar_colors = [GOLD if i == best_idx else NAVY for i in sem_df.index]
+        fig_bar = go.Figure(go.Bar(
+            x=sem_df["semester"], y=sem_df["gpa"], marker_color=bar_colors,
+            text=sem_df["gpa"].map(lambda v: fmt_num(v)), textposition="outside",
+            customdata=sem_df[["n_graded", "n_subjects", "lines"]].values,
+            hovertemplate="<b>%{x}</b><br>GPA trung bình: <b>%{y:.2f}</b><br>"
+                          "Số môn có điểm: %{customdata[0]} / %{customdata[1]}<br>"
+                          "──────────<br>%{customdata[2]}<extra></extra>",
+        ))
+        fig_bar.update_layout(title=dict(text="So sánh GPA giữa các học kỳ", x=0), height=380,
+                              yaxis=dict(range=[0, 4.4], title="GPA (thang 4)"),
+                              xaxis=dict(categoryorder="array", categoryarray=view_sems),
+                              hoverlabel=HOVER_STYLE, margin=dict(l=10, r=10, t=50, b=10))
+
+        # Biểu đồ đường: xu hướng GPA
+        fig_line = go.Figure()
+        fig_line.add_trace(go.Scatter(
+            x=sem_df["semester"], y=sem_df["gpa"], mode="lines+markers", name="GPA học kỳ",
+            line=dict(color=NAVY, width=3), marker=dict(size=9),
+            customdata=sem_df[["lines"]].values,
+            hovertemplate="<b>%{x}</b><br>GPA học kỳ: <b>%{y:.2f}</b><br>──────────<br>"
+                          "%{customdata[0]}<extra></extra>"))
+        fig_line.add_trace(go.Scatter(
+            x=sem_df["semester"], y=sem_df["cum"], mode="lines+markers", name="GPA tích lũy",
+            line=dict(color=GOLD, width=2, dash="dash"), marker=dict(size=7),
+            hovertemplate="<b>%{x}</b><br>GPA tích lũy: <b>%{y:.2f}</b><extra></extra>"))
+        fig_line.update_layout(title=dict(text="Xu hướng GPA theo thời gian", x=0), height=380,
+                               yaxis=dict(range=[0, 4.4], title="GPA (thang 4)"),
+                               xaxis=dict(categoryorder="array", categoryarray=view_sems),
+                               legend=dict(orientation="h", y=-0.2), hoverlabel=HOVER_STYLE,
+                               margin=dict(l=10, r=10, t=50, b=10))
+
+        c1, c2 = st.columns(2)
+        c1.plotly_chart(fig_bar, width="stretch", theme=None)
+        c2.plotly_chart(fig_line, width="stretch", theme=None)
+
+        # Biểu đồ donut: tỷ lệ môn đạt / chưa đạt
+        counts = view["status"].value_counts()
+        labels_d = [x for x in ("Đạt", "Chưa đạt", "Đang học") if x in counts.index]
+
+        def _names(status):
+            names = view.loc[view["status"] == status, "subject"].tolist()
+            return "<br>".join(names[:6]) + ("<br>…" if len(names) > 6 else "")
+
+        fig_donut = go.Figure(go.Pie(
+            labels=labels_d, values=[int(counts[x]) for x in labels_d], hole=0.58, sort=False,
+            marker=dict(colors=[STATUS_COLORS[x] for x in labels_d], line=dict(color="white", width=2)),
+            customdata=[_names(x) for x in labels_d], textinfo="label+percent",
+            hovertemplate="<b>%{label}</b>: %{value} môn (%{percent})<br>──────────<br>"
+                          "%{customdata}<extra></extra>"))
+        fig_donut.update_layout(title=dict(text="Tỷ lệ môn đạt và chưa đạt", x=0), height=400,
+                                showlegend=False, hoverlabel=HOVER_STYLE,
+                                margin=dict(l=10, r=10, t=50, b=10),
+                                annotations=[dict(text=f"{len(view)}<br>môn", showarrow=False, font_size=18)])
+
+        # Heatmap: điểm theo môn học và học kỳ
+        piv = view.pivot_table(index="subject", columns="semester", values="gpa",
+                               aggfunc="mean", dropna=False)
+        piv = piv[[x for x in view_sems if x in piv.columns]]
+        order = view.sort_values("sem_key", kind="stable").drop_duplicates("subject")["subject"].tolist()
+        piv = piv.reindex(order)
+        fig_heat = go.Figure(go.Heatmap(
+            z=piv.values, x=piv.columns.tolist(), y=piv.index.tolist(), zmin=0, zmax=4,
+            colorscale=[[0, "#F1E4E4"], [0.5, "#A9BCD3"], [1, NAVY]], xgap=2, ygap=2,
+            texttemplate="%{z:.2f}", hoverongaps=False,
+            colorbar=dict(title="GPA", thickness=12),
+            hovertemplate="<b>%{y}</b><br>Học kỳ: %{x}<br>Điểm: <b>%{z:.2f}</b><extra></extra>"))
+        fig_heat.update_layout(title=dict(text="Điểm số theo môn học và học kỳ", x=0),
+                               height=max(400, 30 * len(piv) + 120), hoverlabel=HOVER_STYLE,
+                               yaxis=dict(autorange="reversed"), margin=dict(l=10, r=10, t=50, b=10))
+
+        c3, c4 = st.columns([2, 3])
+        c3.plotly_chart(fig_donut, width="stretch", theme=None)
+        c4.plotly_chart(fig_heat, width="stretch", theme=None)
+
+        # Điểm trung bình từng môn
+        st.markdown("#### Điểm trung bình của từng môn học")
+        per_subject = (view[view["gpa"].notna()].groupby("subject")
+                       .agg(gpa=("gpa", "mean"), attempts=("gpa", "size"), last=("semester", "last"))
+                       .sort_values("gpa", ascending=False).reset_index())
+        st.dataframe(
+            per_subject.rename(columns={"subject": "Môn học", "gpa": "Điểm trung bình",
+                                        "attempts": "Số lần học", "last": "Học kỳ gần nhất"}),
+            hide_index=True, width="stretch",
+            column_config={"Điểm trung bình": st.column_config.ProgressColumn(
+                "Điểm trung bình", min_value=0, max_value=4, format="%.2f")},
+        )
+
+    # ---- So sánh hai học kỳ (dùng toàn bộ dữ liệu) ----
+    st.markdown("#### So sánh kết quả giữa hai học kỳ")
+    if len(sem_order) < 2:
+        st.info("Cần ít nhất hai học kỳ để so sánh.")
+    else:
+        sa, sb = st.columns(2)
+        sem_a = sa.selectbox("Học kỳ A (mốc so sánh)", sem_order, index=max(len(sem_order) - 2, 0), key="cmp_a")
+        sem_b = sb.selectbox("Học kỳ B", sem_order, index=len(sem_order) - 1, key="cmp_b")
+        da, db = acad[acad["semester"] == sem_a], acad[acad["semester"] == sem_b]
+        ta, tb = semester_stats(da), semester_stats(db)
+
+        def _delta(x, y, spec="+.2f", scale=1.0, unit=""):
+            if x is None or y is None:
+                return None
+            return f"{(y - x) * scale:{spec}}{unit}"
+
+        ma, mb = st.columns(2)
+        with ma:
+            st.markdown(f"**{sem_a}**")
+            st.metric("GPA trung bình", fmt_num(ta["gpa"]))
+            st.metric("Số môn có điểm", ta["n_graded"])
+            st.metric("Số môn đạt", ta["n_pass"])
+            st.metric("Tỷ lệ môn kết quả tốt", fmt_num(ta["good_rate"] * 100 if ta["good_rate"] is not None else None, ".1f", "%"))
+            st.dataframe(da[["subject", "gpa"]].rename(columns={"subject": "Môn học", "gpa": "Điểm"}),
+                         hide_index=True, width="stretch")
+        with mb:
+            st.markdown(f"**{sem_b}** (chênh lệch so với {sem_a})")
+            st.metric("GPA trung bình", fmt_num(tb["gpa"]), delta=_delta(ta["gpa"], tb["gpa"]))
+            st.metric("Số môn có điểm", tb["n_graded"], delta=f"{tb['n_graded'] - ta['n_graded']:+d}")
+            st.metric("Số môn đạt", tb["n_pass"], delta=f"{tb['n_pass'] - ta['n_pass']:+d}")
+            st.metric("Tỷ lệ môn kết quả tốt", fmt_num(tb["good_rate"] * 100 if tb["good_rate"] is not None else None, ".1f", "%"),
+                      delta=_delta(ta["good_rate"], tb["good_rate"], "+.1f", 100, "%"))
+            st.dataframe(db[["subject", "gpa"]].rename(columns={"subject": "Môn học", "gpa": "Điểm"}),
+                         hide_index=True, width="stretch")
+    st.markdown("[Về đầu trang](#top)")
+
+
+# ================================================================== #
+# MỤC 4: KHU VỰC TỔNG QUAN – CARD CÁC NHÓM KỸ NĂNG
 # ================================================================== #
 if active["overview"]:
-    st.divider()
-    st.header("1. Tổng quan năng lực xử lý dữ liệu", anchor="sec-overview")
+    st.write("")
+    st.header("4. Tổng quan năng lực xử lý dữ liệu", anchor="sec-overview")
 
     if "selected_group" not in st.session_state:
         st.session_state.selected_group = groups[0]
@@ -379,12 +792,12 @@ if active["overview"]:
             is_selected = st.session_state.selected_group == group
             with col:
                 with st.container(border=True):
-                    st.markdown(f"### {meta['icon']} {group}")
+                    st.markdown(f"#### {group}")
                     st.metric("Số kỹ năng", len(g_skills))
                     st.write(meta["desc"])
                     st.markdown(" ".join(f"`{n}`" for n in g_skills["skill_name"]))
                     if st.button(
-                        "✅ Đang xem" if is_selected else "Xem chi tiết",
+                        "Đang xem" if is_selected else "Xem chi tiết",
                         key=f"btn_{group}",
                         width="stretch",
                         type="primary" if is_selected else "secondary",
@@ -397,7 +810,7 @@ if active["overview"]:
     sel_df = skills[skills["skill_category"] == selected]
     sel_meta = GROUP_META.get(selected, DEFAULT_META)
 
-    st.subheader(f"Chi tiết: {sel_meta['icon']} {selected}")
+    st.subheader(f"Chi tiết nhóm: {selected}")
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Số kỹ năng", len(sel_df))
     m2.metric("Kinh nghiệm TB (tháng)", f"{sel_df['experience_months'].mean():.1f}")
@@ -429,16 +842,16 @@ if active["overview"]:
         with st.expander(f"Các dự án sử dụng nhóm kỹ năng này ({len(related_ids)})"):
             for pid in related_ids:
                 st.markdown(f"**{pid}** – {project_names.get(pid, 'Không rõ')}")
-    st.markdown("[⬆ Về đầu trang](#top)")
+    st.markdown("[Về đầu trang](#top)")
 
 
 
 # ================================================================== #
-# PHẦN 2: BIỂU ĐỒ RADAR
+# MỤC 5: BIỂU ĐỒ RADAR
 # ================================================================== #
 if active["radar"]:
-    st.divider()
-    st.header("2. Biểu đồ Radar năng lực chuyên môn", anchor="sec-radar")
+    st.write("")
+    st.header("5. Biểu đồ Radar năng lực chuyên môn", anchor="sec-radar")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -501,7 +914,7 @@ if active["radar"]:
             paper_bgcolor="rgba(0,0,0,0)",
             hoverlabel=dict(bgcolor="white", font_color="black", font_size=13, align="left"),
         )
-        st.plotly_chart(fig, width="stretch")
+        st.plotly_chart(fig, width="stretch", theme=None)
 
         with st.expander("Xem bảng điểm chi tiết"):
             st.dataframe(
@@ -511,11 +924,11 @@ if active["radar"]:
                 hide_index=True,
                 width="stretch",
             )
-    st.markdown("[⬆ Về đầu trang](#top)")
+    st.markdown("[Về đầu trang](#top)")
 
 
 # ================================================================== #
-# PHẦN 3: LỌC DỰ ÁN XỬ LÝ DỮ LIỆU THEO CÔNG NGHỆ
+# MỤC 6: LỌC DỰ ÁN XỬ LÝ DỮ LIỆU THEO CÔNG NGHỆ
 # ================================================================== #
 
 # Các lựa chọn lọc theo đề bài
@@ -653,8 +1066,8 @@ proj_df = build_project_table(projects, skills_raw)
 proj_df = proj_df.astype(object).where(proj_df.notna(), None)  # NaN -> None để kiểm tra `if value` đúng
 
 if active["filter"]:
-    st.divider()
-    st.header("3. Lọc dự án xử lý dữ liệu theo công nghệ", anchor="sec-filter")
+    st.write("")
+    st.header("6. Lọc dự án xử lý dữ liệu theo công nghệ", anchor="sec-filter")
     # ---------------------------- BỘ LỌC ------------------------------- #
     top1, top2 = st.columns([1, 2])
     with top1:
@@ -697,7 +1110,7 @@ if active["filter"]:
         )
         filtered = proj_df[mask]
 
-    st.success(f"📁 Hiển thị **{len(filtered)} / {len(proj_df)}** dự án sau khi lọc")
+    st.success(f"Hiển thị **{len(filtered)} / {len(proj_df)}** dự án sau khi lọc")
 
     # ------------------------- DANH SÁCH DỰ ÁN ------------------------- #
     if filtered.empty:
@@ -705,7 +1118,7 @@ if active["filter"]:
                 "“Hiển thị tất cả dự án”.")
 
     def request_detail(pid: str):
-        """Callback của nút 'Xem chi tiết': chọn dự án và mở modal ở Phần 4."""
+        """Callback của nút 'Xem chi tiết': chọn dự án và mở modal ở mục 7."""
         st.session_state["detail_pid"] = pid
         st.session_state["open_detail"] = pid
         st.session_state["sec_detail"] = True  # đảm bảo phần Chi tiết dự án đang hiển thị
@@ -714,7 +1127,7 @@ if active["filter"]:
     for _, p in filtered.iterrows():
         with st.container(border=True):
             st.subheader(f"{p['project_id']} · {p['name']}")
-            st.caption(f"🗓️ {p['start']} → {p['end']} · 👥 {p['team_size']} thành viên")
+            st.caption(f"{p['start']} → {p['end']} · {p['team_size']} thành viên")
 
             left, right = st.columns([3, 2])
             with left:
@@ -745,8 +1158,8 @@ if active["filter"]:
                 if p["demo_url"]:
                     links.append(f"[Demo]({p['demo_url']})")
                 if links:
-                    st.markdown("🔗 " + " · ".join(links))
-                st.button("🔍 Xem chi tiết dự án", key=f"detail_btn_{p['project_id']}",
+                    st.markdown("" + " · ".join(links))
+                st.button("Xem chi tiết dự án", key=f"detail_btn_{p['project_id']}",
                           on_click=request_detail, args=(p["project_id"],))
 
             with right:
@@ -756,11 +1169,11 @@ if active["filter"]:
                 else:
                     st.info(f"Chưa có hình minh họa. Thêm file `images/{p['project_id']}.png` "
                             "(hoặc khai báo trong PROJECT_EXTRA) để hiển thị ở đây.")
-    st.markdown("[⬆ Về đầu trang](#top)")
+    st.markdown("[Về đầu trang](#top)")
 
 
 # ================================================================== #
-# PHẦN 4: XEM CHI TIẾT TỪNG DỰ ÁN PHÂN TÍCH DỮ LIỆU
+# MỤC 7: XEM CHI TIẾT TỪNG DỰ ÁN PHÂN TÍCH DỮ LIỆU
 # ================================================================== #
 
 # ------------------------------------------------------------------ #
@@ -849,10 +1262,10 @@ def render_project_detail(pid: str):
     extra = PROJECT_EXTRA.get(pid, {})
 
     st.markdown(f"### {p['name']}")
-    st.caption(f"{pid} · 🗓️ {p['start']} → {p['end']} · 👥 {p['team_size']} thành viên")
+    st.caption(f"{pid} · {p['start']} → {p['end']} · {p['team_size']} thành viên")
 
-    tabs = st.tabs(["🎯 Giới thiệu", "🗂️ Dataset", "🧹 Preprocessing", "🔎 EDA",
-                    "📊 Visualization", "✅ Results", "🛠️ Tools"])
+    tabs = st.tabs(["Giới thiệu", "Dataset", "Preprocessing", "EDA",
+                    "Visualization", "Results", "Tools"])
 
     # 1. Giới thiệu bài toán
     with tabs[0]:
@@ -947,8 +1360,8 @@ def short_name(name: str, n: int = 75) -> str:
 
 
 if active["detail"]:
-    st.divider()
-    st.header("4. Chi tiết từng dự án phân tích dữ liệu", anchor="sec-detail")
+    st.write("")
+    st.header("7. Chi tiết từng dự án phân tích dữ liệu", anchor="sec-detail")
     view_mode = st.radio(
         "Cách hiển thị chi tiết",
         ["Modal (cửa sổ pop-up)", "Trang chi tiết (ngay trên trang)"],
@@ -958,32 +1371,31 @@ if active["detail"]:
     labels = {r.project_id: f"{r.project_id} · {short_name(r.name)}" for r in proj_df.itertuples()}
     detail_pid = st.selectbox("Chọn dự án", ids, format_func=lambda x: labels[x], key="detail_pid")
 
-    requested = st.session_state.pop("open_detail", None)  # từ nút "Xem chi tiết" ở Phần 3
+    requested = st.session_state.pop("open_detail", None)  # từ nút "Xem chi tiết" ở mục 6
     if requested:
         project_dialog(requested)
     elif view_mode.startswith("Modal"):
-        if st.button("🔍 Mở chi tiết dự án", key="open_modal_btn"):
+        if st.button("Mở chi tiết dự án", key="open_modal_btn"):
             project_dialog(detail_pid)
     else:
         with st.container(border=True):
             render_project_detail(detail_pid)
-    st.markdown("[⬆ Về đầu trang](#top)")
+    st.markdown("[Về đầu trang](#top)")
 
 
 # ================================================================== #
-# PHẦN 5: TOOLTIP KHI TƯƠNG TÁC VỚI BIỂU ĐỒ
+# MỤC 8: TOOLTIP KHI TƯƠNG TÁC VỚI BIỂU ĐỒ
 # ================================================================== #
 if active["tooltip"]:
-    st.divider()
-    st.header("5. Tooltip khi tương tác với biểu đồ", anchor="sec-tooltip")
+    st.write("")
+    st.header("8. Tooltip khi tương tác với biểu đồ", anchor="sec-tooltip")
     st.caption("Rê chuột lên điểm / cột / thanh để xem tooltip. "
-               "Biểu đồ Radar (Phần 2) cũng đã có tooltip: tên kỹ năng, điểm đánh giá, "
+               "Biểu đồ Radar (mục 5) cũng đã có tooltip: tên kỹ năng, điểm đánh giá, "
                "mô tả kỹ năng, nhóm và số tháng kinh nghiệm.")
 
-    HOVER_STYLE = dict(bgcolor="white", font_color="black", font_size=13, align="left")
 
     # ---- 5.1 Biểu đồ phân tích dữ liệu (Plotly Express + hover_data) ---- #
-    st.subheader("5.1 Biểu đồ phân tích dữ liệu")
+    st.subheader("8.1 Biểu đồ phân tích dữ liệu")
     tab_a, tab_b = st.tabs(["Kỹ năng: kinh nghiệm vs điểm học tập", "Điểm GPA theo môn học"])
 
     with tab_a:
@@ -1012,7 +1424,7 @@ if active["tooltip"]:
         )
         fig_sc.update_layout(hoverlabel=HOVER_STYLE, height=480,
                              yaxis=dict(range=[0, 110]), legend_title_text="Nhóm kỹ năng")
-        st.plotly_chart(fig_sc, width="stretch")
+        st.plotly_chart(fig_sc, width="stretch", theme=None)
         st.caption("Kích thước bong bóng = điểm tổng hợp của kỹ năng.")
 
     with tab_b:
@@ -1040,10 +1452,10 @@ if active["tooltip"]:
         fig_g.update_layout(hoverlabel=HOVER_STYLE, height=max(420, 26 * len(gdf)),
                             xaxis=dict(range=[0, 4.2], title="GPA (thang 4)"),
                             yaxis=dict(title="", autorange="reversed"))
-        st.plotly_chart(fig_g, width="stretch")
+        st.plotly_chart(fig_g, width="stretch", theme=None)
 
     # ---- 5.2 Biểu đồ dự án (customdata + hovertemplate) ---- #
-    st.subheader("5.2 Biểu đồ dự án")
+    st.subheader("8.2 Biểu đồ dự án")
     tl = proj_df.copy()
     tl["start_dt"] = pd.to_datetime(tl["start"], format="%d/%m/%Y")
     tl["end_dt"] = pd.to_datetime(tl["end"], format="%d/%m/%Y")
@@ -1062,14 +1474,14 @@ if active["tooltip"]:
         hovertemplate=(
             "<b>%{y}</b><br>%{customdata[0]}<br>"
             "──────────<br>"
-            "🛠️ Công nghệ: %{customdata[1]}<br>"
-            "⏱️ Thời gian: <b>%{customdata[2]}</b> ngày<br>"
-            "👥 Nhóm: <b>%{customdata[3]}</b> người<br>"
-            "🎯 Số kỹ năng liên quan: <b>%{customdata[4]}</b>"
+            "Công nghệ: %{customdata[1]}<br>"
+            "⏱Thời gian: <b>%{customdata[2]}</b> ngày<br>"
+            "Nhóm: <b>%{customdata[3]}</b> người<br>"
+            "Số kỹ năng liên quan: <b>%{customdata[4]}</b>"
             "<extra></extra>"
         )
     )
     fig_tl.update_layout(hoverlabel=HOVER_STYLE, height=320, showlegend=False,
                          yaxis=dict(title="", autorange="reversed"), xaxis_title="Thời gian thực hiện")
-    st.plotly_chart(fig_tl, width="stretch")
-    st.markdown("[⬆ Về đầu trang](#top)")
+    st.plotly_chart(fig_tl, width="stretch", theme=None)
+    st.markdown("[Về đầu trang](#top)")
